@@ -18,8 +18,6 @@
 
 package me.mneri.csv.parser.internal
 
-import java.nio.BufferOverflowException
-
 /**
  * Parses a string with a {@link PageParser} a page at a time, the way the readers do: after each page, the line in
  * progress is carried over to the start of the next page, and parsing resumes where it stopped.
@@ -35,7 +33,7 @@ class PageDriver {
 
     /**
      * Return the lines of the input. Each page's lines are added to {@code out} before the page's error, if any, is
-     * thrown; a line that fills a whole page throws {@link BufferOverflowException}, as {@link PageLoader} does.
+     * thrown, as in the readers.
      */
     List<List<String>> parse(String input, int pageSize, List<List<String>> out = []) {
         def reader = new StringReader(input)
@@ -45,6 +43,7 @@ class PageDriver {
             page.carryOverTo(page)
             page.fill(reader)
             parser.parse(page)
+            page.checkLineSize()
 
             for (int i = 0; i < page.lineCount(); i++) {
                 def line = page.line(i)
@@ -55,9 +54,6 @@ class PageDriver {
             }
             if (page.isLast()) {
                 return out
-            }
-            if (page.lineCount() == 0) {
-                throw new BufferOverflowException()
             }
         }
     }

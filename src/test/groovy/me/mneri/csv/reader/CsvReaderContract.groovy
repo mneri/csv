@@ -22,6 +22,7 @@ import me.mneri.csv.deserializer.Deserializer
 import me.mneri.csv.deserializer.StringListDeserializer
 import me.mneri.csv.exception.UnexpectedCharacterException
 import me.mneri.csv.format.Format
+import me.mneri.csv.format.MsExcelFormat
 import me.mneri.csv.format.Rfc4180FullyRelaxedFormat
 import me.mneri.csv.format.Rfc4180StrictFormat
 import me.mneri.csv.hint.Hint
@@ -66,9 +67,10 @@ abstract class CsvReaderContract extends Specification {
         [parser, maxLineSize] << [PARSERS.keySet(), [16, 17, 64, 4_096]].combinations()
     }
 
-    def "accepts a line of #length characters in pages of 100, line break included: #accepted (#parser parser)"() {
+    def "accepts a line of #length characters in pages of 100, ending at #ending: #accepted (#parser parser)"() {
         given:
-        def reader = open("b\n" + "a" * (length - 1) + "\nc\n", parser: parser, maxLineSize: 100)
+        def text = "b\n" + field + lineBreak + (lineBreak ? "c\n" : "")
+        def reader = open(text, parser: parser, maxLineSize: 100)
         def lines = []
         def overflow = false
 
@@ -83,11 +85,25 @@ abstract class CsvReaderContract extends Specification {
 
         then:
         overflow == !accepted
-        lines == (accepted ? [["b"], ["a" * (length - 1)], ["c"]] : [["b"]])
+        lines == (accepted ? expected : [["b"]])
 
         where:
-        [parser, length] << [PARSERS.keySet(), [99, 100, 101]].combinations()
+        [parser, length, ending] << [PARSERS.keySet(), [99, 100, 101], ["LF", "CR", "CRLF", "EOF"]].combinations()
+        lineBreak = [LF: "\n", CR: "\r", CRLF: "\r\n", EOF: ""][ending]
+        field = "a" * (length - lineBreak.length())
+        expected = lineBreak ? [["b"], [field], ["c"]] : [["b"], [field]]
         accepted = length <= 100
+    }
+
+    def "the character after a lone CR belongs to the next line (#parser parser, #format)"() {
+        expect: "even when the next character ends a field or fills the next page"
+        readAll(open(",,,\r,", parser: parser, format: format, maxLineSize: 4)) ==
+                [[null, null, null, null], [null, null]]
+        readAll(open("\r\ra", parser: parser, format: format, maxLineSize: 1)) == [[null], [null], ["a"]]
+
+        where:
+        [parser, format] << [PARSERS.keySet(),
+                             [Rfc4180FullyRelaxedFormat.provider(), MsExcelFormat.provider(Locale.US)]].combinations()
     }
 
     def "an empty stream has no lines (#parser parser)"() {
@@ -311,8 +327,7 @@ abstract class CsvReaderContract extends Specification {
     /**
      * Return 1,000 random lines, and the CSV text of them. Fields are quoted when they hold a comma, a quote or a line
      * break, and sometimes when they don't; lines end with LF, CR LF or CR, except the last one, which has no line
-     * break. Every line, line break included, is shorter than {@code maxLineSize}: a line that ends with a lone CR
-     * takes one more character to end, the one after the CR.
+     * break. Every line, line break included, is at most {@code maxLineSize} characters long.
      * <p>
      * Empty fields are expected as {@code null}, as {@code RecycledLine.getString()} returns them.
      */
@@ -321,7 +336,9 @@ abstract class CsvReaderContract extends Specification {
         def alphabet = ["a", "b", " ", ",", '"', "\n", "\r"]
         def text = new StringBuilder()
         def lines = []
-        1_000.times {
+        int count = 1_000
+        count.times { i ->
+            def lineBreak = i == count - 1 ? "" : ["\n", "\r\n", "\r"][random.nextInt(3)]
             def fields
             def encoded
             do {
@@ -334,11 +351,8 @@ abstract class CsvReaderContract extends Specification {
                 if (encoded.isEmpty()) {
                     encoded = '""' // An empty line after a lone CR would merge into a CR LF
                 }
-            } while (encoded.length() + 2 >= maxLineSize) // 2: room for the longest line break, CR LF
-            if (text.length() > 0) {
-                text << ["\n", "\r\n", "\r"][random.nextInt(3)]
-            }
-            text << encoded
+            } while (encoded.length() + lineBreak.length() > maxLineSize)
+            text << encoded << lineBreak
             lines << fields.collect { it ?: null }
         }
         return [text: text.toString(), lines: lines]
