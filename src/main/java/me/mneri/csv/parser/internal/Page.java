@@ -20,6 +20,7 @@ package me.mneri.csv.parser.internal;
 
 import java.io.IOException;
 import java.io.Reader;
+import java.nio.BufferOverflowException;
 import java.util.Arrays;
 
 /**
@@ -86,8 +87,9 @@ public final class Page {
      */
     public Page(int capacity) {
         this.capacity = capacity;
-        this.buffer = new char[capacity + PADDING];
-        this.fields = new int[2 * (capacity + 1)];
+        // One character of lookahead can start (or even end) the first field of the next line.
+        this.buffer = new char[capacity + 1 + PADDING];
+        this.fields = new int[2 * (capacity + 2)];
         this.excluded = new int[capacity];
         this.lines = new int[2 * (capacity + 2)];
         this.line = new InternalRecycledLine(this);
@@ -150,31 +152,35 @@ public final class Page {
     }
 
     /**
-     * Return {@code true} if the page holds as many characters as it can.
-     *
-     * @return {@code true} if the page is full.
-     */
-    boolean isFull() {
-        return limit == capacity;
-    }
-
-    /**
      * Read characters into the free space: at least one, or the end of the stream, then more while the stream has them
-     * ready, until the page is full. The page must not be full.
+     * ready. If a single unfinished line fills the page, read just one more character to see where the line ends.
      */
     void fill(Reader in) throws IOException {
         fresh = limit;
+        int until = limit == capacity ? capacity + 1 : capacity;
 
         int read;
         do {
-            read = in.read(buffer, limit, capacity - limit);
+            read = in.read(buffer, limit, until - limit);
             if (read > 0) {
                 limit += read;
             }
-        } while (read >= 0 && limit < capacity && in.ready());
+        } while (read >= 0 && limit < until && in.ready());
 
         last = read < 0;
         Arrays.fill(buffer, limit, limit + PADDING, '\0');
+    }
+
+    /**
+     * A character read past the page must belong to the next line. For example, a CR at the end of a page can end
+     * the line on its own, but if an LF follows, the line is one character too long. If the format ended two
+     * lines, the second consists of the lookahead character alone.
+     */
+    void checkLineSize() {
+        if (limit > capacity && lineCount < 2 && end != capacity) {
+            lineCount = 0; // Don't return a line that ended on the lookahead character.
+            fail(new BufferOverflowException());
+        }
     }
 
     /**

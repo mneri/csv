@@ -25,7 +25,6 @@ import me.mneri.csv.hint.Hint;
 import java.io.Closeable;
 import java.io.IOException;
 import java.io.Reader;
-import java.nio.BufferOverflowException;
 
 /**
  * Load pages: read characters from the stream, then parse them into lines.
@@ -59,8 +58,8 @@ public final class PageLoader implements Closeable {
 
     /**
      * Read characters into the page, after the unfinished line it already holds, and parse them. A slow stream can send
-     * a line in pieces: the page is read and parsed again until it holds a complete line, the stream ends, or the page
-     * is full. Errors are recorded in the page, and thrown to the client after the page's lines.
+     * a line in pieces: the page is read and parsed again until it holds a complete line, the stream ends or the
+     * line is too long. Errors are recorded in the page, and thrown to the client after the page's lines.
      *
      * @param page The page.
      */
@@ -69,11 +68,8 @@ public final class PageLoader implements Closeable {
             do {
                 page.fill(in);
                 parser.parse(page);
-            } while (page.lineCount() == 0 && !page.isLast() && !page.isFull());
-
-            if (page.lineCount() == 0 && !page.isLast()) { // A single line fills the whole page
-                page.fail(new BufferOverflowException());
-            }
+                page.checkLineSize();
+            } while (page.lineCount() == 0 && !page.isLast());
         } catch (Exception e) {
             page.fail(e);
         }
